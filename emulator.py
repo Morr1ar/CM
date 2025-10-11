@@ -26,16 +26,14 @@ class SimpleCLI:
         self.script_path = script_path
 
     def get_prompt(self):
-        return f"{self.username}@{self.hostname}:~$ "
+        return f"{self.username}@{self.hostname}:~{'/' + '/'.join(self.vfs_cwd) if self.vfs_cwd else ''}$ "
 
     def error_handler(self, s, cnt):
         return len(s) == cnt
 
-    def cd(self, args):
-        print(f"cd: {args}")
 
-    def ls(self, args):
-        print(f"ls: {args}")
+
+
 
     def parser(self, user_input):
         line = user_input.strip().split()
@@ -103,7 +101,183 @@ class SimpleCLI:
             print(f"Error loading VFS: {e}")
             raise
 
+    def _get_vfs_node(self, path_components):
+        # Вернуть узел VFS по списку компонент пути. Если не найден — вернуть None
 
+        node = self.vfs_root
+        for comp in path_components:
+            if node is None or node.get("type") != "dir":
+                return None
+            node = node["children"].get(comp)
+        return node
+
+    def ls(self, args):
+
+        target_components = []
+        if args:
+            p = args[0]
+            if p.startswith("/"):
+            # абсолютный путь внутри VFS (корень = /)
+            # разделяем, удаляя /
+                target_components = [c for c in p.split("/") if c]
+            else:
+                target_components = list(self.vfs_cwd) + [c for c in p.split("/") if c]
+        else:
+            target_components = list(self.vfs_cwd)
+
+        node = self._get_vfs_node(target_components)
+        if node is None:
+            print(f"vfs_ls: path not found: {'/' + '/'.join(target_components) if target_components else '/'}")
+            return
+        if node.get("type") != "dir":
+            print(f"vfs_ls: not a directory: {'/' + '/'.join(target_components)}")
+            return
+        # выводим имитацию содержимого
+        names = sorted(node["children"].keys())
+        print(" ".join(names))
+
+    def cd(self, args):
+        if not args:
+            # перейти в корень
+            self.vfs_cwd = []
+            return
+
+        p = args[0]
+
+        if p == "..":
+            # Просто подняться на уровень выше
+            if self.vfs_cwd:
+                self.vfs_cwd.pop()
+            return
+
+        if p.startswith("/"):
+            # Абсолютный путь - берем как есть
+            new_components = [c for c in p.split("/") if c]
+        else:
+            # Относительный путь - добавляем к текущему
+            new_components = list(self.vfs_cwd) + [c for c in p.split("/") if c]
+
+        # Проверяем существование директории
+        node = self._get_vfs_node(new_components)
+        if node is None or node.get("type") != "dir":
+            print(f"cd: no such directory: {p}")
+            return
+
+        self.vfs_cwd = new_components
+
+
+
+    def tail(self, args):
+        if not args:
+            print("Usage: tail <path> [N]")
+            return
+
+        path = args[0]
+        n = 10
+        if len(args) > 1:
+            try:
+                n = int(args[1])
+            except ValueError:
+                print("tail: N must be an integer")
+                return
+
+        if path.startswith("/"):
+            path_components = [c for c in path.split("/") if c]
+        else:
+            path_components = list(self.vfs_cwd) + [c for c in path.split("/") if c]
+
+        node = self._get_vfs_node(path_components)
+        if node is None:
+            print(f"tail: file not found: {path}")
+            return
+        if node.get("type") != "file":
+            print(f"tail: not a file: {path}")
+            return
+        if node.get("binary"):
+            print(f"tail: cannot display binary file: {path}")
+            return
+
+        lines = node["content"].splitlines()
+        for line in lines[-n:]:
+            print(line)
+
+
+    def wc(self, args):
+        """Подсчет строк, слов и символов в файле"""
+        if not args:
+            print("Usage: wc <path>")
+            return
+
+        path = args[0]
+
+        if path.startswith("/"):
+            path_components = [c for c in path.split("/") if c]
+        else:
+            path_components = list(self.vfs_cwd) + [c for c in path.split("/") if c]
+
+        node = self._get_vfs_node(path_components)
+        if node is None:
+            print(f"wc: file not found: {path}")
+            return
+        if node.get("type") != "file":
+            print(f"wc: not a file: {path}")
+            return
+        if node.get("binary"):
+            print(f"wc: cannot count binary file: {path}")
+            return
+
+        content = node["content"]
+        lines = content.splitlines()
+        words = content.split()
+        chars = len(content)
+
+        print(f"{len(lines)} {len(words)} {chars} {path}")
+
+
+
+    def touch(self, args):
+        if not args:
+            print("Usage: touch <path>")
+            return
+
+        path = args[0]
+
+        if path.startswith("/"):
+            path_components = [c for c in path.split("/") if c]
+        else:
+            path_components = list(self.vfs_cwd) + [c for c in path.split("/") if c]
+
+        if not path_components:
+            print("touch: invalid path")
+            return
+
+        *dir_components, filename = path_components
+
+        dir_node = self._get_vfs_node(dir_components)
+        if dir_node is None or dir_node.get("type") != "dir":
+            print(f"touch: no such directory: {'/' + '/'.join(dir_components) if dir_components else '/'}")
+            return
+
+        # Проверить, существует ли элемент с таким именем
+        existing = dir_node["children"].get(filename)
+
+        if existing:
+            if existing.get("type") == "file":
+                # Файл уже есть, обновляем время модификации в памяти
+                existing["modified"] = True
+                return
+            else:
+                print(f"touch: cannot create file '{filename}': a directory with that name exists")
+                return
+
+        dir_node["children"][filename] = {
+            "type": "file",
+            "content": "",
+            "binary": False,
+            "modified": True
+        }
+
+        print(f"File created in VFS: {'/' + '/'.join(path_components)}")
 
 
 
@@ -130,6 +304,24 @@ class SimpleCLI:
             return
         if command == "exit":
             self.exit()
+            return
+        if command == "tail":
+            try:
+                self.tail(args)
+            except Exception as e:
+                print(f"Error executing tail: {e}")
+            return
+        if command == "wc":
+            try:
+                self.wc(args)
+            except Exception as e:
+                print(f"Error executing wc: {e}")
+            return
+        if command == "touch":
+            try:
+                self.touch(args)
+            except Exception as e:
+                print(f"Error executing touch: {e}")
             return
         print(f"Command not found: {command}")
 
